@@ -1962,9 +1962,15 @@ fn lower_place_edge_function(typ: frozen Type) -> LLVMFunction {
 fn append_lowered_place_functions(builder: usize, directives: frozen Vec[Directive],
     concrete_types: frozen Vec[Type], seen: usize, emitted: bool, declaration_builder: usize,) -> bool {
     let mut any = emitted
+    let aggregate_names = unsafe {
+        encore_strmap_new()
+    }
     for directive in directives {
         match directive {
             Directive::Struct(item) => {
+                unsafe {
+                    encore_strmap_put(aggregate_names, item.name, 1_usize)
+                }
                 if item.generics.len() == 0 {
                     any = append_unique_functions(builder, vec_singleton(odr_function(lower_place_edge_function(
                                     Type { item.name, Vec[Type]::new(), RepresentationKind::Inline },))),
@@ -1972,6 +1978,9 @@ fn append_lowered_place_functions(builder: usize, directives: frozen Vec[Directi
                 }
             }
             Directive::Enum(item) => {
+                unsafe {
+                    encore_strmap_put(aggregate_names, item.name, 1_usize)
+                }
                 if item.generics.len() == 0 {
                     any = append_unique_functions(builder, vec_singleton(odr_function(lower_place_edge_function(
                                     Type { item.name, Vec[Type]::new(), RepresentationKind::Inline },))),
@@ -1983,10 +1992,19 @@ fn append_lowered_place_functions(builder: usize, directives: frozen Vec[Directi
         }
     }
     for typ in concrete_types {
-        if type_may_have_node_edges(typ) {
+        // A name carried through retained generic metadata may still be an
+        // unbound parameter. Such a name has no LLVM layout or edge helper.
+        let declared = unsafe {
+            encore_strmap_get(aggregate_names, typ.name) != 0_usize
+        }
+        if type_may_have_node_edges(typ) &&(declared || is_dyn_type(typ) || is_node_handle_type(typ)
+            || has_prefix(typ.name, "__tuple_") || has_prefix(typ.name, "__array_") || typ.name == "JoinHandle") {
             any = append_unique_functions(builder, vec_singleton(odr_function(lower_place_edge_function(typ))),
                 seen, any, declaration_builder,)
         }
+    }
+    unsafe {
+        encore_strmap_free(aggregate_names)
     }
     ret any
 }
