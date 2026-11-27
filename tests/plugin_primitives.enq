@@ -1,7 +1,8 @@
 //! Compile and execute indirect calls and external-resource ownership hooks.
 import ehir_core::parse_module_text
 import std::io::eprintln
-import std::os::{mkdir_all, write_file}
+import std::os::{core_dir, mkdir_all, write_file}
+import std::path::Path
 import std::process::Command
 
 import refrain::codegen::emit_ir_for_target
@@ -41,7 +42,8 @@ fn main() -> u32 {
     if mkdir_all("target") != 0 || write_file("target/plugin-primitives.ll", ir) != 0 || write_file("target/plugin-primitives.c", native) != 0 {
         ret 1
     }
-    let compiled = Command::new("clang").arg("target/plugin-primitives.ll").arg("target/plugin-primitives.c").arg("../core/node_runtime.c").arg("-o").arg(executable()).output()
+    let runtime = Path::new(core_dir()).join("node_runtime.c")
+    let compiled = Command::new("clang").arg("target/plugin-primitives.ll").arg("target/plugin-primitives.c").arg(runtime.as_str()).arg("-o").arg(executable()).output()
     if !compiled.success() {
         eprintln(compiled.text()) ret 2
     }

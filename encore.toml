@@ -7,7 +7,7 @@ description = "eHIR -> LLVM lowering backend"
 readme = "README.md"
 licence = "MIT"
 dependencies = [
-    "path@../std",
+    "path@../../packages/std",
     "path@../ehir-core",
-    "path@../llvm",
+    "path@../../packages/llvm",
 ]
