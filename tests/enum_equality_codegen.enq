@@ -27,7 +27,7 @@ fn main() -> u32 {
     if monolithic.contains("@__equal_Unused") || monolithic.contains("@__equal_Maybe_T") {
         ret 3
     }
-    if !monolithic.contains("@__equal_Maybe_u32(%Maybe_u32 %Left, %Maybe_u32 %Right)") {
+    if !monolithic.contains("@__equal_Maybe_u32({ i32, i8* } %Left, { i32, i8* } %Right)") {
         ret 10
     }
     let unit = prepare_unit_codegen(bundle, make_module_bundle("", Vec[Module]::new()), "x86_64-unknown-linux-gnu", 64, 1)
@@ -42,6 +42,12 @@ fn main() -> u32 {
         if !module.ir.contains("xor i1") {
             ret 6
         }
+        // Calls from an ordinary CGU and the support definitions must use the
+        // same literal type even when several enums have identical layouts.
+        if !module.ir.contains("call zeroext i1 @__equal_Maybe_u32({ i32, i8* }")
+            || module.ir.contains("%Maybe_u32") || module.ir.contains("%Maybe_str") {
+            ret 11
+        }
     }
     let requirements = unit_codegen_requirements(unit)
     if requirements.equality_types.len() != 2 {
@@ -53,6 +59,10 @@ fn main() -> u32 {
     }
     if support.ir.contains("@__equal_Unused") || support.ir.contains("@__equal_Maybe_T") {
         ret 9
+    }
+    if !support.ir.contains("@__equal_Maybe_u32({ i32, i8* }")
+        || !support.ir.contains("@__equal_Maybe_str({ i32, i8* }") {
+        ret 12
     }
     ret 0
 }

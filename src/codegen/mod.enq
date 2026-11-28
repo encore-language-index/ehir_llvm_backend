@@ -49,6 +49,8 @@ extern fn encore_llvm_set_target_pointer_width(bits: usize) ->()
 extern fn encore_llvm_target_pointer_width() -> usize
 extern fn encore_llvm_set_windows_target(enabled: usize) ->()
 extern fn encore_llvm_is_windows_target() -> usize
+extern fn ehir_llvm_swap_enum_names(names: usize) -> usize
+extern fn ehir_llvm_is_enum(name: str) -> bool
 
 pub struct LoweredModule {
     ir: str
@@ -259,6 +261,8 @@ pub fn emit_unit_codegen_selected_parallel(unit: frozen PreparedUnitCodegen, tri
     }
     install_codegen_target(triple, pointer_width)
     let directives = module_bundle_directives(unit.contexts)
+    let enum_names = codegen_enum_names(directives)
+    let previous_enum_names = unsafe { ehir_llvm_swap_enum_names(enum_names) }
     let mut calls = Vec[GenericCall]::new()
     for requirement in unit.requirements.generic_calls {
         calls.push(GenericCall {
@@ -272,24 +276,27 @@ pub fn emit_unit_codegen_selected_parallel(unit: frozen PreparedUnitCodegen, tri
         "", unit_support_declarations(directives, expanded, unit.requirements.concrete_types, unit.requirements.equality_types)
     }
     let declarations = package_module_declarations(unit.contexts)
+    unsafe { ehir_llvm_swap_enum_names(previous_enum_names) }
     let preparation_error = take_codegen_error()
     if !preparation_error.is_empty() {
+        unsafe { encore_strset_free(enum_names) }
         ret vec![EmittedIrModule { "", "", 0_usize, preparation_error }]
     }
     let count = min_codegen_jobs(jobs, selected.len())
     let scheduled = schedule_selected_codegen_modules(unit.owned, selected)
     let mut chunks = Vec[EmittedIrChunk]::new()
     if count == 1_usize {
-        chunks = emit_package_ir_batch(unit, scheduled, triple, pointer_width, support, declarations, 0_usize, 1_usize)
+        chunks = emit_package_ir_batch(unit, scheduled, triple, pointer_width, support, declarations, enum_names, 0_usize, 1_usize)
     } else {
         let mut handles = Vec[JoinHandle[Vec[EmittedIrChunk]]]::new()
         for worker in 0_usize..count {
-            handles.push(spawn emit_package_ir_batch(unit, scheduled, triple, pointer_width, support, declarations, worker, count))
+            handles.push(spawn emit_package_ir_batch(unit, scheduled, triple, pointer_width, support, declarations, enum_names, worker, count))
         }
         for handle in handles {
             chunks.extend(handle.join())
         }
     }
+    unsafe { encore_strset_free(enum_names) }
     let mut out = Vec[EmittedIrModule]::new()
     for index in selected {
         for chunk in chunks {
@@ -303,8 +310,9 @@ pub fn emit_unit_codegen_selected_parallel(unit: frozen PreparedUnitCodegen, tri
 
 fn emit_package_ir_batch(unit: frozen PreparedUnitCodegen, selected: frozen Vec[usize], triple: str,
     pointer_width: usize, support: frozen SupportIr, declarations: frozen Vec[PackageModuleDeclarations],
-    worker: usize, workers: usize,) -> sending Vec[EmittedIrChunk] {
+    enum_names: usize, worker: usize, workers: usize,) -> sending Vec[EmittedIrChunk] {
     install_codegen_target(triple, pointer_width)
+    let previous_enum_names = unsafe { ehir_llvm_swap_enum_names(enum_names) }
     let mut out = Vec[EmittedIrChunk]::new()
     let mut cursor = worker
     while cursor < selected.len() {
@@ -328,6 +336,7 @@ fn emit_package_ir_batch(unit: frozen PreparedUnitCodegen, selected: frozen Vec[
         }
         cursor += workers
     }
+    unsafe { ehir_llvm_swap_enum_names(previous_enum_names) }
     ret out
 }
 
@@ -338,6 +347,8 @@ pub fn emit_program_support(context: frozen ModuleBundle, requirements: frozen V
     clear_codegen_error()
     install_codegen_target(triple, pointer_width)
     let directives = module_bundle_directives(context.modules)
+    let enum_names = codegen_enum_names(directives)
+    let previous_enum_names = unsafe { ehir_llvm_swap_enum_names(enum_names) }
     let mut calls = Vec[GenericCall]::new()
     let call_seen = unsafe {
         encore_strset_new()
@@ -380,6 +391,10 @@ pub fn emit_program_support(context: frozen ModuleBundle, requirements: frozen V
     }
     let module = make_module("__encore_program_support", support_directives)
     let lowered = lower_with_precomputed_analysis(module, concrete, support, true)
+    unsafe {
+        ehir_llvm_swap_enum_names(previous_enum_names)
+        encore_strset_free(enum_names)
+    }
     let ir = "target triple = \"" + triple + "\"\n\n" + lowered.ir
     ret EmittedIrModule { "__encore_program_support", ir, ir.byte_len(), take_codegen_error() }
 }
@@ -650,9 +665,15 @@ fn lower_with_analysis(module: frozen Module,
     profile_codegen_duration("concrete-types-collected", types_started)
     profile_codegen_memory("concrete-types-collected")
     let lowering_started = perf_counter_ms()
+    let enum_names = codegen_enum_names(analysis_directives)
+    let previous_enum_names = unsafe { ehir_llvm_swap_enum_names(enum_names) }
     let support = build_support_ir(analysis_directives, expanded_calls, concrete_types,
         collect_equality_types(analysis_directives, analysis_directives, expanded_calls),)
     let lowered = lower_with_precomputed_analysis(module, concrete_types, support, true)
+    unsafe {
+        ehir_llvm_swap_enum_names(previous_enum_names)
+        encore_strset_free(enum_names)
+    }
     profile_codegen_duration("llvm-lowered", lowering_started)
     ret lowered
 }
@@ -3813,10 +3834,21 @@ fn emit_ir_bundle_for_target_selected_impl(bundle: frozen ModuleBundle, triple: 
     let mut generic_calls = collect_generic_calls(analysis_directives)
     let expanded_calls = expand_generic_calls(analysis_directives, generic_calls)
     let concrete_types = collect_concrete_types(analysis_directives, expanded_calls)
+    let enum_names = codegen_enum_names(analysis_directives)
+    if prepare_selected_view || use_supplied_analysis {
+        for context in contexts {
+            remember_codegen_enum_names(enum_names, context.directives)
+        }
+    }
+    let previous_enum_names = unsafe { ehir_llvm_swap_enum_names(enum_names) }
     let support = build_support_ir(analysis_directives, expanded_calls, concrete_types,
         collect_equality_types(analysis_directives, analysis_directives, expanded_calls),)
     let analysis_error = take_codegen_error()
     if !analysis_error.is_empty() {
+        unsafe {
+            ehir_llvm_swap_enum_names(previous_enum_names)
+            encore_strset_free(enum_names)
+        }
         ret vec![EmittedIrModule { "", "", 0_usize, analysis_error }]
     }
     profile_codegen_duration("bundle-analysis", analysis_started)
@@ -3826,7 +3858,11 @@ fn emit_ir_bundle_for_target_selected_impl(bundle: frozen ModuleBundle, triple: 
     // not leave most cores idle near the end of codegen.
     let scheduled_selected = schedule_selected_codegen_modules(prepared, effective_selected)
     let chunks = emit_ir_module_batch(prepared, contexts, scheduled_selected, triple,
-        pointer_width, prepare_selected_view, concrete_types, support, 0_usize, 1_usize,)
+        pointer_width, prepare_selected_view, concrete_types, support, enum_names, 0_usize, 1_usize,)
+    unsafe {
+        ehir_llvm_swap_enum_names(previous_enum_names)
+        encore_strset_free(enum_names)
+    }
     profile_codegen_memory("bundle-modules-emitted")
     let mut out = Vec[EmittedIrModule]::new()
     let mut index = 0_usize
@@ -3882,6 +3918,24 @@ fn module_bundle_directives(modules: frozen Vec[Module]) -> frozen Vec[Directive
         directives.extend(module.directives)
     }
     ret directives
+}
+
+fn codegen_enum_names(directives: frozen Vec[Directive]) -> usize {
+    let names = unsafe { encore_strset_new() }
+    remember_codegen_enum_names(names, directives)
+    ret names
+}
+
+fn remember_codegen_enum_names(names: usize, directives: frozen Vec[Directive]) ->() {
+    for directive in directives {
+        match directive {
+            Directive::Enum(item) => {
+                unsafe { encore_strset_insert(names, item.name) }
+            }
+            _ => {
+            }
+        }
+    }
 }
 
 fn prepare_modules_for_codegen_parallel(modules: sending Vec[Module], requested_jobs: usize,
@@ -4064,7 +4118,7 @@ fn min_codegen_jobs(requested: usize, count: usize) -> usize {
 fn emit_ir_module_batch(prepared: frozen Vec[Module], contexts: frozen Vec[Module],
     selected: frozen Vec[usize], triple: str, pointer_width: usize,
     prepare_selected_view: bool, concrete_types: frozen Vec[Type], support: frozen SupportIr,
-    worker_index: usize, worker_count: usize,)
+    enum_names: usize, worker_index: usize, worker_count: usize,)
 -> Vec[EmittedIrChunk] {
     // A spawned codegen worker is an independent execution context. Never
     // assume it inherits the caller's native backend globals: doing so made
@@ -4094,6 +4148,10 @@ fn emit_ir_module_batch(prepared: frozen Vec[Module], contexts: frozen Vec[Modul
                             module_codegen_view(prepare_module_for_codegen(clone_module_for_codegen(module)), contexts)
                         } else {
                             module_codegen_view(module, contexts)
+                        }
+                        if prepare_selected_view {
+                            // Normalizing a selected body can introduce coroutine enums.
+                            remember_codegen_enum_names(enum_names, view.directives)
                         }
                         // A codegen unit contains declarations and generic
                         // templates from the complete bundle, but only the
@@ -4344,22 +4402,6 @@ fn lower_type_declarations(directives: frozen Vec[Directive], concrete_types: fr
                     }
                 }
             }
-            Directive::Enum(item) => {
-                if item.generics.len() == 0_usize {
-                    out.push(enum_declaration_text(item.name, item.generics, item.variants, Type {
-                                item.name, Vec[Type]::new(), RepresentationKind::Inline
-                            }
-                            ,
-                        ))
-                } else {
-                    for concrete in concrete_types {
-                        if concrete.name == item.name && concrete.generics.len() == item.generics.len() &&
-                        concrete.representation == RepresentationKind::Inline {
-                            out.push(enum_declaration_text(item.name, item.generics, item.variants, concrete))
-                        }
-                    }
-                }
-            }
             Directive::Trait(item) => {
                 // A trait object is a small fat pointer.  The first word owns a
                 // boxed concrete value; the second identifies its concrete type
@@ -4606,11 +4648,6 @@ fn struct_declaration_text(name: str, generic_params: frozen Vec[Type],
         fields.push(type_text(lower_storage_type(substitute_generic_type(field.typ, generic_params, concrete.generics))))
     }
     ret "%" + sanitize_symbol(mangle_type_name(concrete)) + " = type { " + join_type_parts(fields) + " }"
-}
-
-fn enum_declaration_text(name: str, generic_params: frozen Vec[Type],
-    variants: frozen Vec[EnumVariant], concrete: frozen Type,) -> str {
-    ret "%" + sanitize_symbol(mangle_type_name(concrete)) + " = type { i32, i8* }"
 }
 
 fn clone_type(typ: frozen Type) -> Type {
@@ -6597,6 +6634,11 @@ fn lower_type(typ: frozen Type) -> LLVMType {
         }
     } elif has_prefix(raw_name, "__tuple_") && typ.generics.len() > 0_usize {
         llvm_raw_type(LLVMTypeKind::STRUCT, tuple_llvm_type_text(typ.generics))
+    } elif unsafe { ehir_llvm_is_enum(raw_name) } {
+        // All enums use the same tag and payload ABI. Literal LLVM types keep
+        // call signatures identical when ThinLTO imports a definition into
+        // a module that uses other enum types with the same layout.
+        llvm_raw_type(LLVMTypeKind::STRUCT, "{ i32, i8* }")
     } elif typ.generics.len() > 0_usize {
         named_struct_type(sanitize_symbol(mangle_plain_type_name("" + typ.name, typ.generics)))
     } else {
@@ -7104,6 +7146,8 @@ pub fn compact_unit_codegen_declarations(unit: frozen PreparedUnitCodegen, tripl
     pointer_width: usize,) -> Result[str, str] {
     install_codegen_target(triple, pointer_width)
     let directives = module_bundle_directives(unit.contexts)
+    let enum_names = codegen_enum_names(directives)
+    let previous_enum_names = unsafe { ehir_llvm_swap_enum_names(enum_names) }
     let mut calls = Vec[GenericCall]::new()
     for requirement in unit.requirements.generic_calls {
         calls.push(GenericCall {
@@ -7133,6 +7177,10 @@ pub fn compact_unit_codegen_declarations(unit: frozen PreparedUnitCodegen, tripl
     }
     let declarations = unsafe {
         encore_text_builder_finish(builder)
+    }
+    unsafe {
+        ehir_llvm_swap_enum_names(previous_enum_names)
+        encore_strset_free(enum_names)
     }
     let error = take_codegen_error()
     if !error.is_empty() {
@@ -7170,13 +7218,14 @@ pub fn emit_compact_unit_codegen_with_declarations(unit: frozen PreparedUnitCode
     }
     let count = min_codegen_jobs(jobs, selected.len())
     let scheduled = schedule_selected_codegen_modules(unit.owned, selected)
+    let enum_names = codegen_enum_names(module_bundle_directives(unit.contexts))
     let mut chunks = Vec[EmittedIrChunk]::new()
     if count == 1_usize {
-        chunks = emit_compact_package_batch(unit, scheduled, triple, pointer_width, index, 0_usize, 1_usize)
+        chunks = emit_compact_package_batch(unit, scheduled, triple, pointer_width, index, enum_names, 0_usize, 1_usize)
     } else {
         let mut handles = Vec[JoinHandle[Vec[EmittedIrChunk]]]::new()
         for worker in 0_usize..count {
-            handles.push(spawn emit_compact_package_batch(unit, scheduled, triple, pointer_width, index, worker, count))
+            handles.push(spawn emit_compact_package_batch(unit, scheduled, triple, pointer_width, index, enum_names, worker, count))
         }
         for handle in handles {
             chunks.extend(handle.join())
@@ -7184,6 +7233,7 @@ pub fn emit_compact_unit_codegen_with_declarations(unit: frozen PreparedUnitCode
     }
     unsafe {
         ehir_llvm_declaration_index_free(index)
+        encore_strset_free(enum_names)
     }
     let mut ordered = Vec[Option[EmittedIrModule]]::with_capacity(unit.owned.len())
     for _module in unit.owned {
@@ -7206,8 +7256,9 @@ pub fn emit_compact_unit_codegen_with_declarations(unit: frozen PreparedUnitCode
 }
 
 fn emit_compact_package_batch(unit: frozen PreparedUnitCodegen, selected: frozen Vec[usize], triple: str,
-    width: usize, index: usize, worker: usize, workers: usize,) -> sending Vec[EmittedIrChunk] {
+    width: usize, index: usize, enum_names: usize, worker: usize, workers: usize,) -> sending Vec[EmittedIrChunk] {
     install_codegen_target(triple, width)
+    let previous_enum_names = unsafe { ehir_llvm_swap_enum_names(enum_names) }
     let mut out = Vec[EmittedIrChunk]::new()
     let mut cursor = worker
     while cursor < selected.len() {
@@ -7257,6 +7308,7 @@ fn emit_compact_package_batch(unit: frozen PreparedUnitCodegen, selected: frozen
         }
         cursor += workers
     }
+    unsafe { ehir_llvm_swap_enum_names(previous_enum_names) }
     ret out
 }
 

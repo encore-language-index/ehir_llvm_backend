@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdatomic.h>
 #if defined(_WIN32)
 #include <process.h>
@@ -72,6 +73,20 @@ size_t encore_codegen_rss_kb(void) {
 # include "../core/runtime_abi.h"
 #endif
 typedef encore_str ehir_str;
+extern bool encore_strset_contains(void *set, ehir_str value);
+/* The emitter owns this read-only set until its workers have joined. */
+static ENCORE_CODEGEN_THREAD_LOCAL void *ehir_llvm_enum_names;
+
+size_t ehir_llvm_swap_enum_names(size_t names) {
+    void *previous = ehir_llvm_enum_names;
+    ehir_llvm_enum_names = (void *)names;
+    return (size_t)previous;
+}
+
+bool ehir_llvm_is_enum(ehir_str name) {
+    return encore_strset_contains(ehir_llvm_enum_names, name);
+}
+
 static ENCORE_CODEGEN_THREAD_LOCAL ehir_str ehir_codegen_error = {NULL};
 void ehir_codegen_clear_error(void) {
     encore_str_drop(ehir_codegen_error);

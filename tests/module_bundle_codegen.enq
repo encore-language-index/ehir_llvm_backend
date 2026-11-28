@@ -41,8 +41,8 @@ fn main() -> u32 {
     // duplicate linkonce bodies.
     if !assert(beta_ir.contains("declare i32 @identity__u32")) { ret 11_u32 }
     if !assert(beta_ir.contains("declare i8* @choose__str")) { ret 12_u32 }
-    if !assert(alpha_ir.contains("%Maybe_Counter = type")) { ret 13_u32 }
-    if !assert(!alpha_ir.contains("%Maybe_T = type")) { ret 14_u32 }
+    if !assert(alpha_ir.contains("%Envelope = type { { i32, i8* } }")) { ret 13_u32 }
+    if !assert(!alpha_ir.contains("%Maybe_Counter")) { ret 14_u32 }
     let mut selected = Vec[usize]::new()
     selected.push(1_usize)
     let beta_only = emit_ir_bundle_for_target_selected(bundle,
